@@ -1,0 +1,19 @@
+{
+  "common_config": {
+    "font": {
+      "family": "MS Gothic",
+      "size": 9,
+      "weight": "normal"
+    },
+    "always_on_top": false
+  },
+  "notes": {
+    "0": {
+      "x": -783,
+      "y": 357,
+      "w": 397,
+      "h": 395,
+      "visible": true
+    }
+  }
+}
