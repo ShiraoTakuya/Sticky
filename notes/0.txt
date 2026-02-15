@@ -1,4 +1,0 @@
-npm＋nodejsの入れ方
-以下コマンドをする
-curl https://get.volta.sh | bash
-volta install node@lts
