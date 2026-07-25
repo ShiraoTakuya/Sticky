@@ -2,6 +2,10 @@ import tkinter as tk
 import json
 import os
 import threading
+import base64
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from PIL import Image, ImageDraw
 import pystray
 from pystray import MenuItem as item
@@ -9,14 +13,60 @@ from pystray import MenuItem as item
 # --- 設定・パス関連 ---
 BASE_DIR = "notes"
 CONFIG_FILE = "config.json"
+PASSWORD_FILE = r"C:\pass_sticky.txt"
 os.makedirs(BASE_DIR, exist_ok=True)
 
+
+class CryptoManager:
+    SALT = b"sticky_notes_v1_salt"
+
+    def __init__(self, password: str):
+        self.key = self._derive_key(password)
+        self.fernet = Fernet(self.key)
+
+    def _derive_key(self, password: str) -> bytes:
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=self.SALT,
+            iterations=600000,
+        )
+        return base64.urlsafe_b64encode(kdf.derive(password.encode("utf-8")))
+
+    def encrypt(self, plaintext: str) -> bytes:
+        return self.fernet.encrypt(plaintext.encode("utf-8"))
+
+    def decrypt(self, token: bytes) -> str:
+        return self.fernet.decrypt(token).decode("utf-8")
+
+
+def load_password() -> str:
+    if not os.path.exists(PASSWORD_FILE):
+        raise FileNotFoundError(f"パスワードファイルが見つかりません: {PASSWORD_FILE}")
+    with open(PASSWORD_FILE, "r", encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def migrate_plaintext_notes(crypto: CryptoManager):
+    """既存の平文 .txt を暗号化 .enc に移行"""
+    for filename in os.listdir(BASE_DIR):
+        if filename.endswith(".txt"):
+            txt_path = os.path.join(BASE_DIR, filename)
+            enc_path = os.path.join(BASE_DIR, filename.replace(".txt", ".enc"))
+            if not os.path.exists(enc_path):
+                with open(txt_path, "r", encoding="utf-8") as f:
+                    plaintext = f.read()
+                with open(enc_path, "wb") as f:
+                    f.write(crypto.encrypt(plaintext))
+            os.remove(txt_path)
+
 class StickyNote(tk.Toplevel):
-    def __init__(self, master, note_id, config, font_settings, always_on_top, save_callback):
+    def __init__(self, master, note_id, config, font_settings, always_on_top, save_callback, crypto):
         super().__init__(master)
         self.note_id = str(note_id)
         self.save_callback = save_callback
-        self.file_path = os.path.join(BASE_DIR, f"{self.note_id}.txt")
+        self.crypto = crypto
+        self.file_path = os.path.join(BASE_DIR, f"{self.note_id}.enc")
         
         # ウィンドウの基本設定
         self.overrideredirect(True)
@@ -43,8 +93,8 @@ class StickyNote(tk.Toplevel):
         self.grip.place(relx=1.0, rely=1.0, anchor="se", width=10, height=10)
 
         if os.path.exists(self.file_path):
-            with open(self.file_path, "r", encoding="utf-8") as f:
-                self.text_area.insert(tk.END, f.read())
+            with open(self.file_path, "rb") as f:
+                self.text_area.insert(tk.END, self.crypto.decrypt(f.read()))
 
         self.text_area.bind("<KeyRelease>", lambda e: self.save_text())
         self.text_area.bind("<Button-1>", self.start_move)
@@ -93,8 +143,8 @@ class StickyNote(tk.Toplevel):
         self.text_area.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
     def save_text(self):
-        with open(self.file_path, "w", encoding="utf-8") as f:
-            f.write(self.text_area.get("1.0", tk.END).strip())
+        with open(self.file_path, "wb") as f:
+            f.write(self.crypto.encrypt(self.text_area.get("1.0", tk.END).strip()))
 
     def save_geometry(self):
         self.save_callback(self.note_id, self.winfo_x(), self.winfo_y(), self.winfo_width(), self.winfo_height())
@@ -104,6 +154,11 @@ class StickyApp:
         self.root = tk.Tk()
         self.root.withdraw()
         self.notes = {}
+
+        # 暗号化の初期化
+        password = load_password()
+        self.crypto = CryptoManager(password)
+        migrate_plaintext_notes(self.crypto)
         
         # データの読み込み
         full_data = self.load_config()
@@ -152,7 +207,7 @@ class StickyApp:
             self.save_config()
 
     def create_note_window(self, note_id, conf):
-        note = StickyNote(self.root, note_id, conf, self.font_settings, self.always_on_top, self.update_note_geometry)
+        note = StickyNote(self.root, note_id, conf, self.font_settings, self.always_on_top, self.update_note_geometry, self.crypto)
         self.notes[note_id] = note
 
     def add_new_note(self):
